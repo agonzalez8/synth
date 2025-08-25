@@ -8,7 +8,7 @@ A tiny command-line synthesizer for generating tones and partials and exporting 
 ### Build
 ```bash
 cd synth
-swiftc OboeLab.swift -o OboeLab
+swiftc -O OboeLab.swift -framework Accelerate -framework AVFoundation -o OboeLab
 ```
 
 ### Example: generate a mildly vibratoed tone
