@@ -5,6 +5,18 @@ import AVFoundation
 // MARK: - CLI
 
 struct OboeLab {
+    /// Program entry point.
+    ///
+    /// Discussion:
+    /// Calls `run()` and exits the process with a non-zero code on error after
+    /// printing a concise diagnostic to stderr. This mirrors typical UNIX CLI behavior.
+    ///
+    /// - Throws: Never (errors are handled internally and cause `exit(1)`).
+    ///
+    /// Example:
+    /// ```bash
+    /// ./OboeLab synth --f0 440 --dur 2 --partials "1:1,2:0.35,3:0.28@3.01"
+    /// ```
     static func main() {
         do {
             try run()
@@ -14,6 +26,13 @@ struct OboeLab {
         }
     }
 
+    /// Parse the top-level command and dispatch to subcommands.
+    ///
+    /// Discussion:
+    /// Accepts `synth` or `analyze` followed by their specific options. If no command
+    /// is provided, prints usage. Unknown commands cause a diagnostic and exit.
+    ///
+    /// - Throws: `CLIError` propagated from subcommands for invalid options or values.
     static func run() throws {
         var args = Array(CommandLine.arguments.dropFirst())
         guard let cmd = args.first else { printUsage(); return }
@@ -30,6 +49,10 @@ struct OboeLab {
         }
     }
 
+    /// Print CLI usage and options for `synth` and `analyze`.
+    ///
+    /// Discussion:
+    /// Mirrors the README options table and serves as the built-in help.
     static func printUsage() {
         print("""
         OboeLab – reverse-engineer instrument timbre (Swift + Accelerate)
@@ -66,7 +89,21 @@ struct OboeLab {
 
 // MARK: - Synthesis CLI
 
+/// CLI implementation for the `synth` subcommand.
 enum SynthCLI {
+    /// Run additive synthesis with command-line options.
+    ///
+    /// Discussion:
+    /// Parses numeric options (sample rate, frequency, duration), a partials spec
+    /// string, noise/ADSR, vibrato/tremolo, then synthesizes a waveform and writes
+    /// a WAV and spectrum CSV. Also prints the top-N peaks for quick inspection.
+    ///
+    /// Parameters:
+    /// - args: Arguments following `synth`.
+    ///
+    /// Throws:
+    /// - `CLIError` for unknown options or malformed values.
+    /// - Rethrows I/O errors when writing WAV/CSV.
     static func run(args: [String]) throws {
         var fs = 44_100.0, f0 = 440.0, dur = 2.0
         var partialSpec = "1:1.0,2:0.2,3:0.1@3.01"
@@ -125,6 +162,16 @@ enum SynthCLI {
         }
     }
 
+    /// Parse an ADSR spec string into `(A,D,S,R)`.
+    ///
+    /// Discussion:
+    /// Accepts comma-separated values in seconds for A, D, R and a unitless sustain level S.
+    /// Missing components are defaulted.
+    ///
+    /// Parameters:
+    /// - s: String like "0.02,0.12,0.8,0.2".
+    ///
+    /// Returns: `(attackSec, decaySec, sustainLevel, releaseSec)`.
     static func parseADSR(_ s: String) -> (Double,Double,Double,Double) {
         let p = s.split(separator: ",").map { Double($0.trimmingCharacters(in: .whitespaces)) ?? 0 }
         return (p[safe:0] ?? 0.02, p[safe:1] ?? 0.12, p[safe:2] ?? 0.8, p[safe:3] ?? 0.2)
@@ -133,7 +180,16 @@ enum SynthCLI {
 
 // MARK: - Analyze CLI
 
+/// CLI implementation for the `analyze` subcommand.
 enum AnalyzeCLI {
+    /// Analyze a WAV to compute a single-sided magnitude spectrum, print peaks,
+    /// estimate harmonics, and emit a suggested `--partials` string.
+    ///
+    /// Parameters:
+    /// - args: Arguments following `analyze`.
+    ///
+    /// Throws:
+    /// - `CLIError` for missing `--in` or unknown options; rethrows I/O errors.
     static func run(args: [String]) throws {
         var inPath: String?
         var fsOverride: Double?
@@ -185,7 +241,20 @@ enum AnalyzeCLI {
 
 // MARK: - Core DSP
 
-/// Parse partial spec "1:1.0,2:0.2,3:0.1@3.01"
+/// Parse a partial specification string into `(k, amplitude, ratio)` tuples.
+///
+/// Discussion:
+/// The input consists of comma-separated terms in the form `k:amp[@ratio]`,
+/// where `k` is the harmonic index, `amp` is linear amplitude, and `@ratio`
+/// optionally provides an inharmonic multiplier relative to `f0` (defaults to `k`).
+/// An empty string yields a single fundamental `(1, 1.0, 1.0)`.
+///
+/// Parameters:
+/// - spec: Partial specification string, e.g., "1:1.0,2:0.2,3:0.1@3.01".
+///
+/// Returns: Array of tuples for use by the synthesizer.
+///
+/// Throws: `CLIError` if a token is malformed.
 func parsePartials(_ spec: String) throws -> [(k: Int, amp: Double, ratio: Double)] {
     if spec.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return [(1,1.0,1.0)]
@@ -205,6 +274,27 @@ func parsePartials(_ spec: String) throws -> [(k: Int, amp: Double, ratio: Doubl
     return out
 }
 
+/// Generate an additive sinusoidal signal with optional noise, ADSR, vibrato, and tremolo.
+///
+/// Discussion:
+/// - Each partial oscillates at `ratio * f0` with linear amplitude `amp`.
+/// - Vibrato depth is specified in cents and converted to multiplicative deviation:
+///   `depth = 2^(vibratoCents/1200) - 1` applied to instantaneous phase increment.
+/// - Tremolo is applied as an LFO in the amplitude domain with depth in [0,1].
+///
+/// Parameters:
+/// - n: Number of output samples.
+/// - fs: Sample rate in Hz.
+/// - f0: Fundamental frequency in Hz.
+/// - partials: `(k, amplitude, ratio)` list; omit `@ratio` to use harmonic `k`.
+/// - noiseAmp: Standard deviation of zero-mean Gaussian noise to add after synthesis.
+/// - adsr: Envelope parameters (A seconds, D seconds, S level, R seconds).
+/// - vibratoHz: Vibrato LFO frequency in Hz.
+/// - vibratoCents: Peak vibrato depth in cents.
+/// - tremoloHz: Tremolo LFO frequency in Hz.
+/// - tremoloDepth: Tremolo depth in [0,1].
+///
+/// Returns: Synthesized mono signal of length `n`.
 func synthAdditive(
     n: Int, fs: Double, f0: Double,
     partials: [(k:Int, amp:Double, ratio:Double)],
@@ -252,6 +342,9 @@ func synthAdditive(
     return x
 }
 
+/// Construct a discrete ADSR envelope of length `n` samples with linear segments.
+///
+/// Returns: Envelope values in [0,1] sized as A+D+S+R ≈ n (truncated/padded to n).
 func adsrEnvelope(n: Int, fs: Double, A: Double, D: Double, S: Double, R: Double) -> [Double] {
     let aN = Int(max(1, (A*fs).rounded()))
     let dN = Int(max(1, (D*fs).rounded()))
@@ -276,6 +369,13 @@ func adsrEnvelope(n: Int, fs: Double, A: Double, D: Double, S: Double, R: Double
     return Array(env.prefix(n))
 }
 
+/// Generate zero-mean Gaussian noise using the Box–Muller transform.
+///
+/// Parameters:
+/// - count: Number of samples.
+/// - sigma: Standard deviation.
+///
+/// Returns: Noise vector of length `count`.
 func gaussianNoise(count: Int, sigma: Double) -> [Double] {
     var out = [Double]()
     out.reserveCapacity(count)
@@ -290,7 +390,12 @@ func gaussianNoise(count: Int, sigma: Double) -> [Double] {
     return out
 }
 
-// FFT magnitude (single-sided), Hann window, /N normalize, doubled interior bins.
+/// Compute single-sided magnitude spectrum of real input.
+///
+/// Discussion:
+/// Applies a Hann window, computes a radix-2 FFT via Accelerate vDSP, normalizes by 1/N,
+/// and doubles interior bins to form a single-sided spectrum compliant with common DSP
+/// conventions. Returns frequency bins (Hz) and magnitudes.
 func magnitudeSpectrum(x: [Double], fs: Double) -> ([Double],[Double]) {
     let n = nearestPow2(x.count)
     var xw = Array(x.prefix(n))
@@ -337,6 +442,12 @@ func magnitudeSpectrum(x: [Double], fs: Double) -> ([Double],[Double]) {
     return (freqs, mags)
 }
 
+/// Extract the top-N local maxima from a magnitude spectrum within a passband.
+///
+/// Notes:
+/// - Enforces a minimum ~5 Hz spacing between kept peaks to avoid near-duplicates.
+///
+/// Returns: Array of `(frequencyHz, magnitude)` pairs sorted by magnitude descending.
 func topPeaks(freqs: [Double], mags: [Double], count: Int, minHz: Double, maxHz: Double) -> [(Double, Double)] {
     var peaks: [(Double,Double)] = []
     let n = freqs.count
@@ -355,7 +466,12 @@ func topPeaks(freqs: [Double], mags: [Double], count: Int, minHz: Double, maxHz:
     return result
 }
 
-// Use labeled tuples consistently
+/// Estimate harmonic amplitudes and inharmonic ratios near integer multiples of `f0`.
+///
+/// Discussion:
+/// For each harmonic index k, searches a bandwidth around k·f0 to find the maximum magnitude,
+/// recording its frequency ratio (bestF/f0) and amplitude. Results are normalized to the k=1
+/// amplitude if available.
 func estimateHarmonics(
     freqs: [Double], mags: [Double], f0: Double, maxHarmonics: Int
 ) -> [(k:Int, amp:Double, ratio:Double)] {
@@ -384,6 +500,8 @@ func estimateHarmonics(
     return out
 }
 
+/// Convert a harmonic model into a `--partials` string.
+/// Omits `@ratio` when `abs(ratio - k) < 0.01`.
 func modelToPartialString(model: [(k:Int, amp:Double, ratio:Double)]) -> String {
     model.map {
         if abs($0.ratio - Double($0.k)) < 0.01 {
@@ -396,6 +514,8 @@ func modelToPartialString(model: [(k:Int, amp:Double, ratio:Double)]) -> String 
 
 // MARK: - CSV
 
+/// Write frequencies and magnitudes to a CSV file with header `frequency_hz,magnitude`.
+/// - Throws: Propagates file system write errors.
 func writeSpectrumCSV(path: String, freqs: [Double], mags: [Double]) throws {
     var s = "frequency_hz,magnitude\n"
     s.reserveCapacity(freqs.count * 24)
@@ -405,6 +525,9 @@ func writeSpectrumCSV(path: String, freqs: [Double], mags: [Double]) throws {
 
 // MARK: - WAV I/O
 
+/// Write a 16-bit PCM mono WAV from a normalized signal in [-1, 1].
+/// Applies a soft limit to keep peak amplitude below full-scale if needed.
+/// - Throws: Propagates file system write errors.
 func writeWAV16Mono(path: String, fs: Double, x: [Double]) throws {
     var s = x
     var maxabs = 1e-12
@@ -454,6 +577,9 @@ func writeWAV16Mono(path: String, fs: Double, x: [Double]) throws {
     try fileData.write(to: URL(fileURLWithPath: path))
 }
 
+/// Read a WAV file and return mono samples as doubles, averaging channels if needed.
+/// The `fsOverride` only adjusts frequency labeling downstream; no resampling is done.
+/// - Throws: I/O or decoding errors.
 func readWAVMono(path: String, fsOverride: Double?) throws -> (fs: Double, mono: [Double]) {
     let url = URL(fileURLWithPath: path)
     let file = try AVAudioFile(forReading: url)
@@ -480,8 +606,11 @@ func readWAVMono(path: String, fsOverride: Double?) throws -> (fs: Double, mono:
 
 // MARK: - Helpers
 
+/// Simple error type representing user-facing CLI errors.
 struct CLIError: Error, CustomStringConvertible { let description: String; init(_ d:String){description=d} }
+/// Return the nearest power of two for `n >= 1`.
 func nearestPow2(_ n: Int) -> Int { 1 << Int(round(log2(Double(max(1,n))))) }
+/// Bounds-checked subscript to safely access arrays when parsing.
 extension Array { subscript(safe idx: Int) -> Element? { (idx >= 0 && idx < count) ? self[idx] : nil } }
 
 // Kick off (since we compiled with -parse-as-library)
